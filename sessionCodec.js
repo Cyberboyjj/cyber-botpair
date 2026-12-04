@@ -1,0 +1,21 @@
+import zlib from 'zlib';
+
+const PREFIX = 'JJJDEV!';
+
+// Encode: creds object -> "JJJDEV!<base64>"
+export function encodeSession(creds) {
+  const json = JSON.stringify(creds);
+  const compressed = zlib.gzipSync(json);
+  return PREFIX + compressed.toString('base64');
+}
+
+// Decode: "JJJDEV!<base64>" -> creds object
+export function decodeSession(sessionString) {
+  if (!sessionString.startsWith(PREFIX)) {
+    throw new Error('Invalid session string: missing prefix');
+  }
+  const base64 = sessionString.slice(PREFIX.length);
+  const compressed = Buffer.from(base64, 'base64');
+  const json = zlib.gunzipSync(compressed).toString('utf8');
+  return JSON.parse(json);
+}
