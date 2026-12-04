@@ -36,6 +36,10 @@ router.get('/', async (req, res) => {
     async function initiateSession() {
         const { state, saveCreds } = await useMultiFileAuthState(dirs);
 
+        // Resolves once state.creds.registered actually becomes true
+        let registeredResolve;
+        const registeredPromise = new Promise((resolve) => { registeredResolve = resolve; });
+
         try {
             const { version } = await fetchLatestBaileysVersion();
             let JJJDEV = makeWASocket({
@@ -63,8 +67,15 @@ router.get('/', async (req, res) => {
                     console.log("✅ Connected successfully!");
 
                     try {
-                        // Wait a moment so Baileys finishes flipping `registered` to true
-                        await delay(1500);
+                        // Wait until `registered` actually flips true, or give up after 10s
+                        if (!state.creds.registered) {
+                            console.log("⏳ Waiting for registration to finalize...");
+                            await Promise.race([registeredPromise, delay(10000)]);
+                        }
+
+                        if (!state.creds.registered) {
+                            console.log("⚠️ Still not registered after waiting — sending anyway, but this session may not work.");
+                        }
 
                         const liveCreds = state.creds;
                         const credsBuffer = Buffer.from(JSON.stringify(liveCreds, null, 2));
@@ -139,7 +150,12 @@ router.get('/', async (req, res) => {
                 }
             }
 
-            JJJDEV.ev.on('creds.update', saveCreds);
+            JJJDEV.ev.on('creds.update', (update) => {
+                saveCreds(update);
+                if (state.creds.registered) {
+                    registeredResolve();
+                }
+            });
         } catch (err) {
             console.error('Error initializing session:', err);
             if (!res.headersSent) {
