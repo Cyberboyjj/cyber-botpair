@@ -63,9 +63,12 @@ router.get('/', async (req, res) => {
                     console.log("✅ Connected successfully!");
 
                     try {
-                        const credsRaw = fs.readFileSync(dirs + '/creds.json', 'utf8');
-                        const credsBuffer = Buffer.from(credsRaw);
-                        const sessionString = encodeSession(JSON.parse(credsRaw));
+                        // Wait a moment so Baileys finishes flipping `registered` to true
+                        await delay(1500);
+
+                        const liveCreds = state.creds;
+                        const credsBuffer = Buffer.from(JSON.stringify(liveCreds, null, 2));
+                        const sessionString = encodeSession(liveCreds);
 
                         const userJid = jidNormalizedUser(num + '@s.whatsapp.net');
 
@@ -91,7 +94,7 @@ router.get('/', async (req, res) => {
                         pendingSessions.set(num, sessionString);
                         setTimeout(() => pendingSessions.delete(num), 5 * 60 * 1000);
 
-                        console.log("📄 Session (file + string) sent successfully");
+                        console.log("📄 Session (file + string) sent successfully. registered:", liveCreds.registered);
 
                         await delay(1000);
                         removeFile(dirs);
