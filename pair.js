@@ -81,8 +81,16 @@ router.get('/', async (req, res) => {
                         // Also send the short copy-paste string
                         await JJJDEV.sendMessage(userJid, { text: sessionString });
 
+                        // Matrix-style warning message
                         await JJJDEV.sendMessage(userJid, {
-                            text: `⚠️Do not share this with anybody⚠️\n\nThanks for using JJJ Dev's bot.\n©2027 JJJ Dev`
+                            text: `01001010 01001010 01001010
+> ACCESS GRANTED_
+> SESSION::DECRYPTED
+> USER::AUTHENTICATED
+
+⚠️ DO NOT SHARE THIS SESSION ⚠️
+
+- JJJ DEV © 2027 -`
                         });
 
                         // Make the string available to the webpage too
