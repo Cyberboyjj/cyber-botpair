@@ -7,7 +7,7 @@ import { encodeSession } from './sessionCodec.js';
 
 const router = express.Router();
 
-// In-memory store: number -> session string, ready for the frontend to poll
+// Temporarily holds session strings so the webpage can grab them after pairing finishes
 const pendingSessions = new Map();
 
 function removeFile(FilePath) {
@@ -71,23 +71,23 @@ router.get('/', async (req, res) => {
 
                         const userJid = jidNormalizedUser(num + '@s.whatsapp.net');
 
-                        // 1) send the raw file (existing behavior)
+                        // Send the raw creds.json file (same as before)
                         await KnightBot.sendMessage(userJid, {
                             document: credsBuffer,
                             mimetype: 'application/json',
                             fileName: 'creds.json'
                         });
 
-                        // 2) send the encoded string too
+                        // Also send the short copy-paste string
                         await KnightBot.sendMessage(userJid, { text: sessionString });
 
                         await KnightBot.sendMessage(userJid, {
                             text: `⚠️Do not share this with anybody⚠️\n\nThanks for using JJJ Dev's bot.\n©2027 JJJ Dev`
                         });
 
-                        // make the string available to the webpage too
+                        // Make the string available to the webpage too
                         pendingSessions.set(num, sessionString);
-                        setTimeout(() => pendingSessions.delete(num), 5 * 60 * 1000); // expire after 5 min
+                        setTimeout(() => pendingSessions.delete(num), 5 * 60 * 1000);
 
                         console.log("📄 Session (file + string) sent successfully");
 
@@ -147,12 +147,12 @@ router.get('/', async (req, res) => {
     await initiateSession();
 });
 
-// Frontend polls this after showing the pair code, to pick up the session string once ready
+// The webpage calls this to check if the session string is ready yet
 router.get('/session-status', (req, res) => {
     const num = (req.query.number || '').replace(/[^0-9]/g, '');
     if (pendingSessions.has(num)) {
         const sessionString = pendingSessions.get(num);
-        pendingSessions.delete(num); // one-time read
+        pendingSessions.delete(num);
         return res.send({ ready: true, session: sessionString });
     }
     res.send({ ready: false });
