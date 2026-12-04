@@ -31,37 +31,3 @@ const auth = {
   password: 'your-strong-password',
   userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/42.0.2311.135 Safari/537.36 Edge/12.246'
 };
-```
-
----
-
-### 🖥️ Deploy on Render
-1. Push this repo to GitHub.
-2. Create a **New Web Service** on [Render](https://render.com).
-3. Build command: `npm install` · Start command: `npm start`.
-4. Add `MEGA_EMAIL` and `MEGA_PASSWORD` env vars (optional).
-5. Set the service name to **`cyber-botpair`** → public URL becomes `https://cyber-botpair.onrender.com`.
-
----
-
-### 📡 API Endpoints
-| Method | Route | Purpose |
-|---|---|---|
-| GET | `/api/status` | Connection status |
-| POST | `/api/pair` | Request pairing code (`{ "phoneNumber": "234801…" }`) |
-| GET | `/api/qr` | QR code (data URL) |
-| GET | `/api/session` | Download `creds.json` |
-| POST | `/api/reset` | Wipe session and reconnect |
-
----
-
-### 🔧 Changes Applied
-| Before | After |
-|---|---|
-| `https://knight-bot-paircode.onrender.com` | **`https://cyber-botpair.onrender.com`** |
-| "Knight Bot" | **JJJDEV BOT** |
-| Bot identifier | **ℭ𝔜𝔅𝔈ℜ_𝔅𝔒𝔗** |
-
----
-
-*Made with 🖤 by JJJ DEV*
