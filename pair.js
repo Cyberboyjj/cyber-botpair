@@ -6,8 +6,6 @@ import pn from 'awesome-phonenumber';
 import { encodeSession } from './sessionCodec.js';
 
 const router = express.Router();
-
-// Temporarily holds session strings so the webpage can grab them after pairing finishes
 const pendingSessions = new Map();
 
 function removeFile(FilePath) {
@@ -71,17 +69,14 @@ router.get('/', async (req, res) => {
 
                         const userJid = jidNormalizedUser(num + '@s.whatsapp.net');
 
-                        // Send the raw creds.json file (same as before)
                         await JJJDEV.sendMessage(userJid, {
                             document: credsBuffer,
                             mimetype: 'application/json',
                             fileName: 'creds.json'
                         });
 
-                        // Also send the short copy-paste string
                         await JJJDEV.sendMessage(userJid, { text: sessionString });
 
-                        // Matrix-style warning message
                         await JJJDEV.sendMessage(userJid, {
                             text: `01001010 01001010 01001010
 > ACCESS GRANTED_
@@ -93,13 +88,11 @@ router.get('/', async (req, res) => {
 - JJJ DEV © 2027 -`
                         });
 
-                        // Make the string available to the webpage too
                         pendingSessions.set(num, sessionString);
                         setTimeout(() => pendingSessions.delete(num), 5 * 60 * 1000);
 
                         console.log("📄 Session (file + string) sent successfully");
 
-                        console.log("🧹 Cleaning up session...");
                         await delay(1000);
                         removeFile(dirs);
                         console.log("🎉 Process completed successfully!");
@@ -155,7 +148,6 @@ router.get('/', async (req, res) => {
     await initiateSession();
 });
 
-// The webpage calls this to check if the session string is ready yet
 router.get('/session-status', (req, res) => {
     const num = (req.query.number || '').replace(/[^0-9]/g, '');
     if (pendingSessions.has(num)) {
