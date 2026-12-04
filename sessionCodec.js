@@ -2,14 +2,14 @@ import zlib from 'zlib';
 
 const PREFIX = 'JJJDEV!';
 
-// Encode: creds object -> "JJJDEV!<base64>"
+// Turns your creds into a short text string starting with JJJDEV!
 export function encodeSession(creds) {
   const json = JSON.stringify(creds);
   const compressed = zlib.gzipSync(json);
   return PREFIX + compressed.toString('base64');
 }
 
-// Decode: "JJJDEV!<base64>" -> creds object
+// Turns that string back into creds
 export function decodeSession(sessionString) {
   if (!sessionString.startsWith(PREFIX)) {
     throw new Error('Invalid session string: missing prefix');
