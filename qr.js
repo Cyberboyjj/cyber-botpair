@@ -1,8 +1,7 @@
 import express from 'express';
 import fs from 'fs';
 import pino from 'pino';
-import { makeWASocket, useMultiFileAuthState, makeCacheableSignalKeyStore, Browsers, jidNormalizedUser, fetchLatestBaileysVersion } from '@whiskeysockets/baileys';
-import { delay } from '@whiskeysockets/baileys';
+import { makeWASocket, useMultiFileAuthState, makeCacheableSignalKeyStore, Browsers, jidNormalizedUser, fetchLatestBaileysVersion, delay } from '@whiskeysockets/baileys';
 import QRCode from 'qrcode';
 import { encodeSession } from './sessionCodec.js';
 
@@ -108,9 +107,12 @@ router.get('/', async (req, res) => {
                     reconnectAttempts = 0;
 
                     try {
-                        const credsRaw = fs.readFileSync(dirs + '/creds.json', 'utf8');
-                        const credsBuffer = Buffer.from(credsRaw);
-                        const sessionString = encodeSession(JSON.parse(credsRaw));
+                        // Wait a moment so Baileys finishes flipping `registered` to true
+                        await delay(1500);
+
+                        const liveCreds = state.creds;
+                        const credsBuffer = Buffer.from(JSON.stringify(liveCreds, null, 2));
+                        const sessionString = encodeSession(liveCreds);
 
                         const userJid = Object.keys(sock.authState.creds.me || {}).length > 0
                             ? jidNormalizedUser(sock.authState.creds.me.id)
@@ -125,7 +127,6 @@ router.get('/', async (req, res) => {
 
                             await sock.sendMessage(userJid, { text: sessionString });
 
-                            // A different matrix-style message, for the QR flow
                             await sock.sendMessage(userJid, {
                                 text: `▓▓▓ L I N K   E S T A B L I S H E D ▓▓▓
 [ node::qr_pair ] >> handshake complete
@@ -140,7 +141,7 @@ JJJ DEV © 2027`
                             pendingQrSessions.set(sessionId, sessionString);
                             setTimeout(() => pendingQrSessions.delete(sessionId), 5 * 60 * 1000);
 
-                            console.log("📄 Session (file + string) sent successfully to", userJid);
+                            console.log("📄 Session (file + string) sent successfully to", userJid, "registered:", liveCreds.registered);
                         } else {
                             console.log("❌ Could not determine user JID to send session");
                         }
