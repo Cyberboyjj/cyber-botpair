@@ -40,7 +40,7 @@ router.get('/', async (req, res) => {
 
         try {
             const { version } = await fetchLatestBaileysVersion();
-            let KnightBot = makeWASocket({
+            let JJJDEV = makeWASocket({
                 version,
                 auth: {
                     creds: state.creds,
@@ -58,7 +58,7 @@ router.get('/', async (req, res) => {
                 maxRetries: 5,
             });
 
-            KnightBot.ev.on('connection.update', async (update) => {
+            JJJDEV.ev.on('connection.update', async (update) => {
                 const { connection, lastDisconnect, isNewLogin, isOnline } = update;
 
                 if (connection === 'open') {
@@ -72,16 +72,16 @@ router.get('/', async (req, res) => {
                         const userJid = jidNormalizedUser(num + '@s.whatsapp.net');
 
                         // Send the raw creds.json file (same as before)
-                        await KnightBot.sendMessage(userJid, {
+                        await JJJDEV.sendMessage(userJid, {
                             document: credsBuffer,
                             mimetype: 'application/json',
                             fileName: 'creds.json'
                         });
 
                         // Also send the short copy-paste string
-                        await KnightBot.sendMessage(userJid, { text: sessionString });
+                        await JJJDEV.sendMessage(userJid, { text: sessionString });
 
-                        await KnightBot.sendMessage(userJid, {
+                        await JJJDEV.sendMessage(userJid, {
                             text: `⚠️Do not share this with anybody⚠️\n\nThanks for using JJJ Dev's bot.\n©2027 JJJ Dev`
                         });
 
@@ -115,13 +115,13 @@ router.get('/', async (req, res) => {
                 }
             });
 
-            if (!KnightBot.authState.creds.registered) {
+            if (!JJJDEV.authState.creds.registered) {
                 await delay(3000);
                 num = num.replace(/[^\d+]/g, '');
                 if (num.startsWith('+')) num = num.substring(1);
 
                 try {
-                    let code = await KnightBot.requestPairingCode(num);
+                    let code = await JJJDEV.requestPairingCode(num);
                     code = code?.match(/.{1,4}/g)?.join('-') || code;
                     if (!res.headersSent) {
                         console.log({ num, code });
@@ -135,7 +135,7 @@ router.get('/', async (req, res) => {
                 }
             }
 
-            KnightBot.ev.on('creds.update', saveCreds);
+            JJJDEV.ev.on('creds.update', saveCreds);
         } catch (err) {
             console.error('Error initializing session:', err);
             if (!res.headersSent) {
