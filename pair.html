@@ -456,6 +456,7 @@
       
       if (pairCode && pairCode !== "Service Unavailable" && typeof pairCode === 'string' && pairCode.includes('-')) {
         codeDiv.innerHTML = `<span class="success-message"><i class="fas fa-check-circle"></i> CODE: ${pairCode}</span>`;
+        pollForSession(numberDigits);
       } else if (pairCode && pairCode.includes("Invalid")) {
         codeDiv.innerHTML = `<span class="error-message">⚠️ ${pairCode}</span>`;
       } else {
@@ -498,6 +499,30 @@
     }
   }
   document.getElementById("copy").onclick = copyCode;
+  function pollForSession(number) {
+  const sessionDiv = document.getElementById('sessionDisplay');
+  const copySessionBtn = document.getElementById('copySession');
+  sessionDiv.style.display = 'block';
+  sessionDiv.innerText = '⏳ waiting for you to approve pairing on your phone...';
+
+  const interval = setInterval(async () => {
+    try {
+      const res = await axios(`/pair/session-status?number=${number}`);
+      if (res.data.ready) {
+        clearInterval(interval);
+        sessionDiv.innerText = res.data.session;
+        copySessionBtn.style.display = 'flex';
+        copySessionBtn.onclick = () => {
+          navigator.clipboard.writeText(res.data.session).then(() => {
+            copySessionBtn.innerHTML = '<i class="fas fa-check"></i> Copied!';
+          });
+        };
+      }
+    } catch (e) { /* keep trying */ }
+  }, 3000);
+
+  setTimeout(() => clearInterval(interval), 120000);
+}
 </script>
 </body>
 </html>
