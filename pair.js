@@ -3,10 +3,13 @@ import fs from 'fs';
 import pino from 'pino';
 import { makeWASocket, useMultiFileAuthState, delay, makeCacheableSignalKeyStore, Browsers, jidNormalizedUser, fetchLatestBaileysVersion } from '@whiskeysockets/baileys';
 import pn from 'awesome-phonenumber';
+import { encodeSession } from './sessionCodec.js';
 
 const router = express.Router();
 
-// Ensure the session directory exists
+// In-memory store: number -> session string, ready for the frontend to poll
+const pendingSessions = new Map();
+
 function removeFile(FilePath) {
     try {
         if (!fs.existsSync(FilePath)) return false;
@@ -20,13 +23,9 @@ router.get('/', async (req, res) => {
     let num = req.query.number;
     let dirs = './' + (num || `session`);
 
-    // Remove existing session if present
     await removeFile(dirs);
-
-    // Clean the phone number - remove any non-digit characters
     num = num.replace(/[^0-9]/g, '');
 
-    // Validate the phone number using awesome-phonenumber
     const phone = pn('+' + num);
     if (!phone.isValid()) {
         if (!res.headersSent) {
@@ -34,14 +33,13 @@ router.get('/', async (req, res) => {
         }
         return;
     }
-    // Use the international number format (E.164, without '+')
     num = phone.getNumber('e164').replace('+', '');
 
     async function initiateSession() {
         const { state, saveCreds } = await useMultiFileAuthState(dirs);
 
         try {
-            const { version, isLatest } = await fetchLatestBaileysVersion();
+            const { version } = await fetchLatestBaileysVersion();
             let KnightBot = makeWASocket({
                 version,
                 auth: {
@@ -65,63 +63,49 @@ router.get('/', async (req, res) => {
 
                 if (connection === 'open') {
                     console.log("✅ Connected successfully!");
-                    console.log("📱 Sending session file to user...");
-                    
-                    try {
-                        const sessionKnight = fs.readFileSync(dirs + '/creds.json');
 
-                        // Send session file to user
+                    try {
+                        const credsRaw = fs.readFileSync(dirs + '/creds.json', 'utf8');
+                        const credsBuffer = Buffer.from(credsRaw);
+                        const sessionString = encodeSession(JSON.parse(credsRaw));
+
                         const userJid = jidNormalizedUser(num + '@s.whatsapp.net');
+
+                        // 1) send the raw file (existing behavior)
                         await KnightBot.sendMessage(userJid, {
-                            document: sessionKnight,
+                            document: credsBuffer,
                             mimetype: 'application/json',
                             fileName: 'creds.json'
                         });
-                        console.log("📄 Session file sent successfully");
 
-                        // Send video thumbnail with caption
+                        // 2) send the encoded string too
+                        await KnightBot.sendMessage(userJid, { text: sessionString });
+
                         await KnightBot.sendMessage(userJid, {
-                            image: { url: 'https://drive.google.com/file/d/1J0XGXkHAIS3hvuCIFt-1t8iCdE2c1t3k/view?usp=sharing' },
-                            caption: `🎬 *ℭ𝔜𝔅𝔈ℜ_𝔅𝔒𝔗 Full Setup Guide!*\n\n🚀 Bug Fixes + New Commands + Fast AI Chat\n📺 Watch Now: https://jjokpanachi.vercel.app`
+                            text: `⚠️Do not share this with anybody⚠️\n\nThanks for using JJJ Dev's bot.\n©2027 JJJ Dev`
                         });
-                        console.log("🎬 Video guide sent successfully");
 
-                        // Send warning message
-                        await KnightBot.sendMessage(userJid, {
-                            text: `⚠️Do not share this file with anybody⚠️\n 
-┌┤✑  Thanks for using ℭ𝔜𝔅𝔈ℜ_𝔅𝔒𝔗
-│└────────────┈ ⳹        
-│©2027 JJJ Dev  
-└─────────────────┈ ⳹\n\n`
-                        });
-                        console.log("⚠️ Warning message sent successfully");
+                        // make the string available to the webpage too
+                        pendingSessions.set(num, sessionString);
+                        setTimeout(() => pendingSessions.delete(num), 5 * 60 * 1000); // expire after 5 min
 
-                        // Clean up session after use
+                        console.log("📄 Session (file + string) sent successfully");
+
                         console.log("🧹 Cleaning up session...");
                         await delay(1000);
                         removeFile(dirs);
-                        console.log("✅ Session cleaned up successfully");
                         console.log("🎉 Process completed successfully!");
-                        // Do not exit the process, just finish gracefully
                     } catch (error) {
                         console.error("❌ Error sending messages:", error);
-                        // Still clean up session even if sending fails
                         removeFile(dirs);
-                        // Do not exit the process, just finish gracefully
                     }
                 }
 
-                if (isNewLogin) {
-                    console.log("🔐 New login via pair code");
-                }
-
-                if (isOnline) {
-                    console.log("📶 Client is online");
-                }
+                if (isNewLogin) console.log("🔐 New login via pair code");
+                if (isOnline) console.log("📶 Client is online");
 
                 if (connection === 'close') {
                     const statusCode = lastDisconnect?.error?.output?.statusCode;
-
                     if (statusCode === 401) {
                         console.log("❌ Logged out from WhatsApp. Need to generate new pair code.");
                     } else {
@@ -132,7 +116,7 @@ router.get('/', async (req, res) => {
             });
 
             if (!KnightBot.authState.creds.registered) {
-                await delay(3000); // Wait 3 seconds before requesting pairing code
+                await delay(3000);
                 num = num.replace(/[^\d+]/g, '');
                 if (num.startsWith('+')) num = num.substring(1);
 
@@ -163,7 +147,17 @@ router.get('/', async (req, res) => {
     await initiateSession();
 });
 
-// Global uncaught exception handler
+// Frontend polls this after showing the pair code, to pick up the session string once ready
+router.get('/session-status', (req, res) => {
+    const num = (req.query.number || '').replace(/[^0-9]/g, '');
+    if (pendingSessions.has(num)) {
+        const sessionString = pendingSessions.get(num);
+        pendingSessions.delete(num); // one-time read
+        return res.send({ ready: true, session: sessionString });
+    }
+    res.send({ ready: false });
+});
+
 process.on('uncaughtException', (err) => {
     let e = String(err);
     if (e.includes("conflict")) return;
