@@ -32,15 +32,12 @@ router.get('/', async (req, res) => {
 
         const { state, saveCreds } = await useMultiFileAuthState(dirs);
 
-        // Resolves once state.creds.registered actually becomes true
-        let registeredResolve;
-        const registeredPromise = new Promise((resolve) => { registeredResolve = resolve; });
+        let qrGenerated = false;
+        let responseSent = false;
+        let sessionSent = false; // guards against sending more than once
 
         try {
             const { version } = await fetchLatestBaileysVersion();
-
-            let qrGenerated = false;
-            let responseSent = false;
 
             const handleQRCode = async (qr) => {
                 if (qrGenerated || responseSent) return;
@@ -99,6 +96,53 @@ router.get('/', async (req, res) => {
             let reconnectAttempts = 0;
             const maxReconnectAttempts = 3;
 
+            // The one and only place that sends the session — triggered purely by `registered` becoming true
+            async function sendSessionOnce() {
+                if (sessionSent) return;
+                if (!state.creds.registered) return;
+                sessionSent = true;
+
+                try {
+                    const liveCreds = state.creds;
+                    const credsBuffer = Buffer.from(JSON.stringify(liveCreds, null, 2));
+                    const sessionString = encodeSession(liveCreds);
+
+                    const userJid = jidNormalizedUser(liveCreds.me.id);
+
+                    await sock.sendMessage(userJid, {
+                        document: credsBuffer,
+                        mimetype: 'application/json',
+                        fileName: 'creds.json'
+                    });
+
+                    await sock.sendMessage(userJid, { text: sessionString });
+
+                    await sock.sendMessage(userJid, {
+                        text: `▓▓▓ L I N K   E S T A B L I S H E D ▓▓▓
+[ node::qr_pair ] >> handshake complete
+[ key::sync ]      >> OK
+[ identity::bind ] >> OK
+
+⚠️ KEEP THIS SESSION PRIVATE ⚠️
+
+JJJ DEV © 2027`
+                    });
+
+                    pendingQrSessions.set(sessionId, sessionString);
+                    setTimeout(() => pendingQrSessions.delete(sessionId), 5 * 60 * 1000);
+
+                    console.log("📄 Session (file + string) sent successfully to", userJid, "registered:", liveCreds.registered);
+
+                    setTimeout(() => {
+                        const deleted = removeFile(dirs);
+                        console.log(deleted ? '✅ Session cleaned up successfully' : '❌ Failed to clean up session folder');
+                    }, 15000);
+                } catch (error) {
+                    console.error("Error sending session:", error);
+                    sessionSent = false; // allow a retry if sending failed
+                }
+            }
+
             const handleConnectionUpdate = async (update) => {
                 const { connection, lastDisconnect, qr } = update;
 
@@ -107,62 +151,10 @@ router.get('/', async (req, res) => {
                 }
 
                 if (connection === 'open') {
-                    console.log('✅ Connected successfully!');
+                    console.log('✅ Connected successfully! registered:', state.creds.registered);
                     reconnectAttempts = 0;
-
-                    try {
-                        if (!state.creds.registered) {
-                            console.log("⏳ Waiting for registration to finalize...");
-                            await Promise.race([registeredPromise, delay(10000)]);
-                        }
-
-                        if (!state.creds.registered) {
-                            console.log("⚠️ Still not registered after waiting — sending anyway, but this session may not work.");
-                        }
-
-                        const liveCreds = state.creds;
-                        const credsBuffer = Buffer.from(JSON.stringify(liveCreds, null, 2));
-                        const sessionString = encodeSession(liveCreds);
-
-                        const userJid = Object.keys(sock.authState.creds.me || {}).length > 0
-                            ? jidNormalizedUser(sock.authState.creds.me.id)
-                            : null;
-
-                        if (userJid) {
-                            await sock.sendMessage(userJid, {
-                                document: credsBuffer,
-                                mimetype: 'application/json',
-                                fileName: 'creds.json'
-                            });
-
-                            await sock.sendMessage(userJid, { text: sessionString });
-
-                            await sock.sendMessage(userJid, {
-                                text: `▓▓▓ L I N K   E S T A B L I S H E D ▓▓▓
-[ node::qr_pair ] >> handshake complete
-[ key::sync ]      >> OK
-[ identity::bind ] >> OK
-
-⚠️ KEEP THIS SESSION PRIVATE ⚠️
-
-JJJ DEV © 2027`
-                            });
-
-                            pendingQrSessions.set(sessionId, sessionString);
-                            setTimeout(() => pendingQrSessions.delete(sessionId), 5 * 60 * 1000);
-
-                            console.log("📄 Session (file + string) sent successfully to", userJid, "registered:", liveCreds.registered);
-                        } else {
-                            console.log("❌ Could not determine user JID to send session");
-                        }
-                    } catch (error) {
-                        console.error("Error sending session:", error);
-                    }
-
-                    setTimeout(() => {
-                        const deleted = removeFile(dirs);
-                        console.log(deleted ? '✅ Session cleaned up successfully' : '❌ Failed to clean up session folder');
-                    }, 15000);
+                    // In case registered was already true by the time we reach 'open'
+                    await sendSessionOnce();
                 }
 
                 if (connection === 'close') {
@@ -172,15 +164,16 @@ JJJ DEV © 2027`
                         console.log('🔐 Logged out - need new QR code');
                         removeFile(dirs);
                     } else if (statusCode === 515 || statusCode === 503) {
+                        console.log(`🔁 Stream restart required (${statusCode}) — reconnecting with same session...`);
                         reconnectAttempts++;
                         if (reconnectAttempts <= maxReconnectAttempts) {
                             setTimeout(() => {
                                 try {
                                     sock = makeWASocket(socketConfig);
                                     sock.ev.on('connection.update', handleConnectionUpdate);
-                                    sock.ev.on('creds.update', (update) => {
-                                        saveCreds(update);
-                                        if (state.creds.registered) registeredResolve();
+                                    sock.ev.on('creds.update', async (update) => {
+                                        await saveCreds(update);
+                                        await sendSessionOnce();
                                     });
                                 } catch (err) {
                                     console.error('Failed to reconnect:', err);
@@ -195,11 +188,9 @@ JJJ DEV © 2027`
             };
 
             sock.ev.on('connection.update', handleConnectionUpdate);
-            sock.ev.on('creds.update', (update) => {
-                saveCreds(update);
-                if (state.creds.registered) {
-                    registeredResolve();
-                }
+            sock.ev.on('creds.update', async (update) => {
+                await saveCreds(update);
+                await sendSessionOnce(); // fires the instant `registered` flips true, independent of connection state
             });
 
             setTimeout(() => {
