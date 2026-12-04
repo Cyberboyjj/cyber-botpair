@@ -32,6 +32,10 @@ router.get('/', async (req, res) => {
 
         const { state, saveCreds } = await useMultiFileAuthState(dirs);
 
+        // Resolves once state.creds.registered actually becomes true
+        let registeredResolve;
+        const registeredPromise = new Promise((resolve) => { registeredResolve = resolve; });
+
         try {
             const { version } = await fetchLatestBaileysVersion();
 
@@ -107,8 +111,14 @@ router.get('/', async (req, res) => {
                     reconnectAttempts = 0;
 
                     try {
-                        // Wait a moment so Baileys finishes flipping `registered` to true
-                        await delay(1500);
+                        if (!state.creds.registered) {
+                            console.log("⏳ Waiting for registration to finalize...");
+                            await Promise.race([registeredPromise, delay(10000)]);
+                        }
+
+                        if (!state.creds.registered) {
+                            console.log("⚠️ Still not registered after waiting — sending anyway, but this session may not work.");
+                        }
 
                         const liveCreds = state.creds;
                         const credsBuffer = Buffer.from(JSON.stringify(liveCreds, null, 2));
@@ -168,7 +178,10 @@ JJJ DEV © 2027`
                                 try {
                                     sock = makeWASocket(socketConfig);
                                     sock.ev.on('connection.update', handleConnectionUpdate);
-                                    sock.ev.on('creds.update', saveCreds);
+                                    sock.ev.on('creds.update', (update) => {
+                                        saveCreds(update);
+                                        if (state.creds.registered) registeredResolve();
+                                    });
                                 } catch (err) {
                                     console.error('Failed to reconnect:', err);
                                 }
@@ -182,7 +195,12 @@ JJJ DEV © 2027`
             };
 
             sock.ev.on('connection.update', handleConnectionUpdate);
-            sock.ev.on('creds.update', saveCreds);
+            sock.ev.on('creds.update', (update) => {
+                saveCreds(update);
+                if (state.creds.registered) {
+                    registeredResolve();
+                }
+            });
 
             setTimeout(() => {
                 if (!responseSent) {
