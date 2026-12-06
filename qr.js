@@ -1,7 +1,7 @@
 import express from 'express';
 import fs from 'fs';
 import pino from 'pino';
-import { makeWASocket, useMultiFileAuthState, makeCacheableSignalKeyStore, Browsers, jidNormalizedUser, fetchLatestBaileysVersion, delay } from '@whiskeysockets/baileys';
+import { makeWASocket, useMultiFileAuthState, delay, makeCacheableSignalKeyStore, Browsers, jidNormalizedUser, fetchLatestBaileysVersion, BufferJSON } from '@whiskeysockets/baileys';
 import QRCode from 'qrcode';
 import { encodeSession } from './sessionCodec.js';
 
@@ -116,7 +116,7 @@ router.get('/', async (req, res) => {
                         }
 
                         const liveCreds = state.creds;
-                        const credsBuffer = Buffer.from(JSON.stringify(liveCreds, null, 2));
+                        const credsBuffer = Buffer.from(JSON.stringify(liveCreds, BufferJSON.replacer, 2));
                         const sessionString = encodeSession(liveCreds);
 
                         const userJid = jidNormalizedUser(liveCreds.me.id);
