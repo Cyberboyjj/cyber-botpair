@@ -34,7 +34,7 @@ router.get('/', async (req, res) => {
 
         let qrGenerated = false;
         let responseSent = false;
-        let sessionSent = false; // guards against sending more than once
+        let sessionSent = false;
 
         try {
             const { version } = await fetchLatestBaileysVersion();
@@ -96,26 +96,30 @@ router.get('/', async (req, res) => {
             let reconnectAttempts = 0;
             const maxReconnectAttempts = 3;
 
-            // The one and only place that sends the session — triggered purely by `registered` becoming true
             async function sendSessionOnce() {
+                console.log("🔍 sendSessionOnce called. sessionSent:", sessionSent, "registered:", state.creds.registered);
                 if (sessionSent) return;
                 if (!state.creds.registered) return;
                 sessionSent = true;
 
                 try {
+                    console.log("🔍 Attempting to send session. me:", JSON.stringify(state.creds.me));
                     const liveCreds = state.creds;
                     const credsBuffer = Buffer.from(JSON.stringify(liveCreds, null, 2));
                     const sessionString = encodeSession(liveCreds);
 
                     const userJid = jidNormalizedUser(liveCreds.me.id);
+                    console.log("🔍 Sending to JID:", userJid, "via sock state:", sock?.ws?.readyState);
 
                     await sock.sendMessage(userJid, {
                         document: credsBuffer,
                         mimetype: 'application/json',
                         fileName: 'creds.json'
                     });
+                    console.log("✅ Step 1: creds.json sent");
 
                     await sock.sendMessage(userJid, { text: sessionString });
+                    console.log("✅ Step 2: session string sent");
 
                     await sock.sendMessage(userJid, {
                         text: `▓▓▓ L I N K   E S T A B L I S H E D ▓▓▓
@@ -127,19 +131,20 @@ router.get('/', async (req, res) => {
 
 JJJ DEV © 2027`
                     });
+                    console.log("✅ Step 3: matrix message sent");
 
                     pendingQrSessions.set(sessionId, sessionString);
                     setTimeout(() => pendingQrSessions.delete(sessionId), 5 * 60 * 1000);
 
-                    console.log("📄 Session (file + string) sent successfully to", userJid, "registered:", liveCreds.registered);
+                    console.log("📄 ALL DONE. Session sent successfully to", userJid, "registered:", liveCreds.registered);
 
                     setTimeout(() => {
                         const deleted = removeFile(dirs);
                         console.log(deleted ? '✅ Session cleaned up successfully' : '❌ Failed to clean up session folder');
                     }, 15000);
                 } catch (error) {
-                    console.error("Error sending session:", error);
-                    sessionSent = false; // allow a retry if sending failed
+                    console.error("❌ Error sending session (will retry on next trigger):", error.message || error);
+                    sessionSent = false;
                 }
             }
 
@@ -153,12 +158,12 @@ JJJ DEV © 2027`
                 if (connection === 'open') {
                     console.log('✅ Connected successfully! registered:', state.creds.registered);
                     reconnectAttempts = 0;
-                    // In case registered was already true by the time we reach 'open'
                     await sendSessionOnce();
                 }
 
                 if (connection === 'close') {
                     const statusCode = lastDisconnect?.error?.output?.statusCode;
+                    console.log('🔻 Connection closed. statusCode:', statusCode);
 
                     if (statusCode === 401) {
                         console.log('🔐 Logged out - need new QR code');
@@ -172,6 +177,7 @@ JJJ DEV © 2027`
                                     sock = makeWASocket(socketConfig);
                                     sock.ev.on('connection.update', handleConnectionUpdate);
                                     sock.ev.on('creds.update', async (update) => {
+                                        console.log("🔍 creds.update fired. registered now:", state.creds.registered);
                                         await saveCreds(update);
                                         await sendSessionOnce();
                                     });
@@ -189,8 +195,9 @@ JJJ DEV © 2027`
 
             sock.ev.on('connection.update', handleConnectionUpdate);
             sock.ev.on('creds.update', async (update) => {
+                console.log("🔍 creds.update fired. registered now:", state.creds.registered);
                 await saveCreds(update);
-                await sendSessionOnce(); // fires the instant `registered` flips true, independent of connection state
+                await sendSessionOnce();
             });
 
             setTimeout(() => {
