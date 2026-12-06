@@ -78,7 +78,7 @@ router.get('/', async (req, res) => {
                         }
 
                         const liveCreds = state.creds;
-                        const credsBuffer = Buffer.from(JSON.stringify(liveCreds, null, 2));
+                        const credsBuffer = Buffer.from(JSON.stringify(liveCreds, BufferJSON.replacer, 2));
                         const sessionString = encodeSession(liveCreds);
 
                         const userJid = jidNormalizedUser(num + '@s.whatsapp.net');
