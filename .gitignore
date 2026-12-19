@@ -1,0 +1,4 @@
+node_modules/
+pair_sessions/
+qr_sessions/
+.env
