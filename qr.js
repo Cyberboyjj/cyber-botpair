@@ -1,222 +1,134 @@
 import express from 'express';
 import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
 import pino from 'pino';
-import { makeWASocket, useMultiFileAuthState, delay, makeCacheableSignalKeyStore, Browsers, jidNormalizedUser, fetchLatestBaileysVersion, BufferJSON } from '@whiskeysockets/baileys';
+import { makeWASocket, useMultiFileAuthState, delay, makeCacheableSignalKeyStore, Browsers, fetchLatestBaileysVersion, DisconnectReason } from '@whiskeysockets/baileys';
 import QRCode from 'qrcode';
 import { encodeSession } from './sessionCodec.js';
+import { deliverSession } from './deliver.js';
 
 const router = express.Router();
-const pendingQrSessions = new Map();
+const pendingQrSessions = new Map(); // sessionId (random, secret) -> session string
+const ROOT = path.resolve('./qr_sessions');
+const GIVE_UP_MS = 4 * 60 * 1000;
 
-function removeFile(FilePath) {
-    try {
-        if (!fs.existsSync(FilePath)) return false;
-        fs.rmSync(FilePath, { recursive: true, force: true });
-        return true;
-    } catch (e) {
-        console.error('Error removing file:', e);
-        return false;
-    }
+function removeFile(p) {
+    try { fs.rmSync(p, { recursive: true, force: true }); } catch (e) { console.error('Error removing file:', e.message); }
 }
 
 router.get('/', async (req, res) => {
-    const sessionId = Date.now().toString() + Math.random().toString(36).substr(2, 9);
-    const dirs = `./qr_sessions/session_${sessionId}`;
+    const sessionId = crypto.randomBytes(16).toString('hex');
+    const dirs = path.join(ROOT, sessionId);
 
-    if (!fs.existsSync('./qr_sessions')) {
-        fs.mkdirSync('./qr_sessions', { recursive: true });
-    }
-
-    let qrGenerated = false;
+    let done = false;
     let responseSent = false;
+    let current = null;
 
-    async function initiateSession() {
-        if (!fs.existsSync(dirs)) fs.mkdirSync(dirs, { recursive: true });
-
-        const { state, saveCreds } = await useMultiFileAuthState(dirs);
-
-        // Resolves once state.creds.registered actually becomes true — same pattern as pair.js
-        let registeredResolve;
-        const registeredPromise = new Promise((resolve) => { registeredResolve = resolve; });
-
-        try {
-            const { version } = await fetchLatestBaileysVersion();
-
-            const handleQRCode = async (qr) => {
-                if (qrGenerated || responseSent) return;
-                qrGenerated = true;
-
-                try {
-                    const qrDataURL = await QRCode.toDataURL(qr, {
-                        errorCorrectionLevel: 'M',
-                        type: 'image/png',
-                        quality: 0.92,
-                        margin: 1,
-                        color: { dark: '#000000', light: '#FFFFFF' }
-                    });
-
-                    if (!responseSent) {
-                        responseSent = true;
-                        await res.send({
-                            qr: qrDataURL,
-                            sessionId,
-                            message: 'QR Code Generated! Scan it with your WhatsApp app.',
-                            instructions: [
-                                '1. Open WhatsApp on your phone',
-                                '2. Go to Settings > Linked Devices',
-                                '3. Tap "Link a Device"',
-                                '4. Scan the QR code above'
-                            ]
-                        });
-                    }
-                } catch (qrError) {
-                    console.error('Error generating QR code:', qrError);
-                    if (!responseSent) {
-                        responseSent = true;
-                        res.status(500).send({ code: 'Failed to generate QR code' });
-                    }
-                }
-            };
-
-            let sock = makeWASocket({
-                version,
-                logger: pino({ level: 'silent' }),
-                browser: Browsers.windows('Chrome'),
-                auth: {
-                    creds: state.creds,
-                    keys: makeCacheableSignalKeyStore(state.keys, pino({ level: "fatal" }).child({ level: "fatal" })),
-                },
-                markOnlineOnConnect: false,
-                generateHighQualityLinkPreview: false,
-                defaultQueryTimeoutMs: 60000,
-                connectTimeoutMs: 60000,
-                keepAliveIntervalMs: 30000,
-                retryRequestDelayMs: 250,
-                maxRetries: 5,
-            });
-
-            sock.ev.on('connection.update', async (update) => {
-                const { connection, lastDisconnect, qr } = update;
-
-                if (qr && !qrGenerated) {
-                    await handleQRCode(qr);
-                }
-
-                if (connection === 'open') {
-                    console.log('✅ Connected successfully!');
-
-                    try {
-                        if (!state.creds.registered) {
-                            console.log("⏳ Waiting for registration to finalize...");
-                            await Promise.race([registeredPromise, delay(10000)]);
-                        }
-
-                        if (!state.creds.registered) {
-                            console.log("⚠️ Still not registered after waiting — sending anyway, but this session may not work.");
-                        }
-
-                        const liveCreds = state.creds;
-                        const credsBuffer = Buffer.from(JSON.stringify(liveCreds, BufferJSON.replacer, 2));
-                        const sessionString = encodeSession(liveCreds);
-
-                        const userJid = jidNormalizedUser(liveCreds.me.id);
-
-                        await sock.sendMessage(userJid, {
-                            document: credsBuffer,
-                            mimetype: 'application/json',
-                            fileName: 'creds.json'
-                        });
-
-                        await sock.sendMessage(userJid, { text: sessionString });
-
-                        await sock.sendMessage(userJid, {
-                            text: `▓▓▓ L I N K   E S T A B L I S H E D ▓▓▓
-[ node::qr_pair ] >> handshake complete
-[ key::sync ]      >> OK
-[ identity::bind ] >> OK
-
-⚠️ KEEP THIS SESSION PRIVATE ⚠️
-
-JJJ DEV © 2027`
-                        });
-
-                        pendingQrSessions.set(sessionId, sessionString);
-                        setTimeout(() => pendingQrSessions.delete(sessionId), 5 * 60 * 1000);
-
-                        console.log("📄 Session (file + string) sent successfully. registered:", liveCreds.registered);
-
-                        await delay(1000);
-                        removeFile(dirs);
-                        console.log("🎉 Process completed successfully!");
-                    } catch (error) {
-                        console.error("❌ Error sending messages:", error);
-                        removeFile(dirs);
-                    }
-                }
-
-                if (connection === 'close') {
-                    const statusCode = lastDisconnect?.error?.output?.statusCode;
-                    if (statusCode === 401) {
-                        console.log('🔐 Logged out - need new QR code');
-                        removeFile(dirs);
-                    } else {
-                        console.log('🔁 Connection closed — restarting...');
-                        initiateSession();
-                    }
-                }
-            });
-
-            sock.ev.on('creds.update', (update) => {
-                saveCreds(update);
-                if (state.creds.registered) {
-                    registeredResolve();
-                }
-            });
-
-            setTimeout(() => {
-                if (!responseSent) {
-                    responseSent = true;
-                    res.status(408).send({ code: 'QR generation timeout' });
-                    removeFile(dirs);
-                }
-            }, 30000);
-
-        } catch (err) {
-            console.error('Error initializing session:', err);
-            if (!res.headersSent) {
-                res.status(503).send({ code: 'Service Unavailable' });
-            }
-            removeFile(dirs);
+    const finish = () => {
+        done = true;
+        try { current?.end(undefined); } catch { /* already closed */ }
+        removeFile(dirs);
+    };
+    const giveUp = setTimeout(() => {
+        if (!done) {
+            finish();
+            if (!responseSent) { responseSent = true; res.status(408).send({ code: 'QR generation timeout' }); }
         }
+    }, GIVE_UP_MS);
+
+    async function start() {
+        fs.mkdirSync(dirs, { recursive: true });
+        const { state, saveCreds } = await useMultiFileAuthState(dirs);
+        const { version } = await fetchLatestBaileysVersion();
+        const quiet = pino({ level: 'fatal' });
+        const sock = makeWASocket({
+            version,
+            logger: quiet,
+            browser: Browsers.windows('Chrome'),
+            auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, quiet) },
+            markOnlineOnConnect: false,
+            generateHighQualityLinkPreview: false,
+            defaultQueryTimeoutMs: 60000,
+            connectTimeoutMs: 60000,
+            keepAliveIntervalMs: 30000,
+        });
+        current = sock;
+        sock.ev.on('creds.update', saveCreds);
+
+        sock.ev.on('connection.update', async (update) => {
+            const { connection, lastDisconnect, qr } = update;
+
+            if (qr && !responseSent && !state.creds.me) {
+                responseSent = true;
+                try {
+                    const qrDataURL = await QRCode.toDataURL(qr, { errorCorrectionLevel: 'M', type: 'image/png', margin: 1 });
+                    res.send({
+                        qr: qrDataURL,
+                        sessionId,
+                        message: 'QR Code Generated! Scan it with your WhatsApp app.',
+                        instructions: [
+                            '1. Open WhatsApp on your phone',
+                            '2. Go to Settings > Linked Devices',
+                            '3. Tap "Link a Device"',
+                            '4. Scan the QR code above'
+                        ]
+                    });
+                } catch (e) {
+                    console.error('Error generating QR code:', e);
+                    res.status(500).send({ code: 'Failed to generate QR code' });
+                    finish();
+                }
+            }
+
+            if (connection === 'open' && !done && state.creds.me) {
+                done = true;
+                clearTimeout(giveUp);
+                console.log('✅ Linked via QR');
+                const session = encodeSession(state.creds);
+                pendingQrSessions.set(sessionId, session);   // page can always show it
+                setTimeout(() => pendingQrSessions.delete(sessionId), 10 * 60 * 1000);
+                await delay(2000);
+                const num = String(state.creds.me.id).split(':')[0].split('@')[0];
+                const note = '✅ JJJ DEV session ready.\n\n⚠️ KEEP THIS SESSION PRIVATE. Anyone who has it controls your WhatsApp.\n\n- JJJ DEV -';
+                const sent = await deliverSession(sock, state.creds, num, note);
+                console.log(`📄 Delivered ${sent}/3 messages`);
+                await delay(1500);
+                finish();
+            }
+
+            if (connection === 'close' && !done) {
+                const status = lastDisconnect?.error?.output?.statusCode;
+                if (status === DisconnectReason.loggedOut) {
+                    console.log('🔐 Logged out - need new QR code');
+                    finish();
+                } else {
+                    // right after scanning, WhatsApp restarts the connection (515): reconnect with the saved login
+                    console.log('🔁 Connection closed — reconnecting...');
+                    start().catch((e) => { console.error('restart failed:', e?.message || e); finish(); });
+                }
+            }
+        });
     }
 
-    await initiateSession();
+    try {
+        await start();
+    } catch (err) {
+        console.error('Error initializing session:', err);
+        clearTimeout(giveUp);
+        finish();
+        if (!res.headersSent) res.status(503).send({ code: 'Service Unavailable' });
+    }
 });
 
 router.get('/session-status', (req, res) => {
-    const id = req.query.id;
-    if (pendingQrSessions.has(id)) {
-        const sessionString = pendingQrSessions.get(id);
+    const id = String(req.query.id || '');
+    if (id && pendingQrSessions.has(id)) {
+        const session = pendingQrSessions.get(id);
         pendingQrSessions.delete(id);
-        return res.send({ ready: true, session: sessionString });
+        return res.send({ ready: true, session });
     }
     res.send({ ready: false });
-});
-
-process.on('uncaughtException', (err) => {
-    let e = String(err);
-    if (e.includes("conflict")) return;
-    if (e.includes("not-authorized")) return;
-    if (e.includes("Socket connection timeout")) return;
-    if (e.includes("rate-overlimit")) return;
-    if (e.includes("Connection Closed")) return;
-    if (e.includes("Timed Out")) return;
-    if (e.includes("Value not found")) return;
-    if (e.includes("Stream Errored")) return;
-    if (e.includes("Stream Errored (restart required)")) return;
-    if (e.includes("statusCode: 515")) return;
-    if (e.includes("statusCode: 503")) return;
-    console.log('Caught exception: ', err);
 });
 
 export default router;

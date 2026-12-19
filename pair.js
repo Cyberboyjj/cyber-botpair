@@ -1,196 +1,136 @@
 import express from 'express';
 import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
 import pino from 'pino';
-import { makeWASocket, useMultiFileAuthState, delay, makeCacheableSignalKeyStore, Browsers, jidNormalizedUser, fetchLatestBaileysVersion, BufferJSON } from '@whiskeysockets/baileys';
+import { makeWASocket, useMultiFileAuthState, delay, makeCacheableSignalKeyStore, Browsers, fetchLatestBaileysVersion, DisconnectReason } from '@whiskeysockets/baileys';
 import pn from 'awesome-phonenumber';
 import { encodeSession } from './sessionCodec.js';
+import { deliverSession } from './deliver.js';
 
 const router = express.Router();
-const pendingSessions = new Map();
+const pendingSessions = new Map(); // token -> session string (the token is secret, the number is not)
+const ROOT = path.resolve('./pair_sessions');
+const GIVE_UP_MS = 4 * 60 * 1000; // stop waiting for an abandoned pairing
 
-function removeFile(FilePath) {
-    try {
-        if (!fs.existsSync(FilePath)) return false;
-        fs.rmSync(FilePath, { recursive: true, force: true });
-    } catch (e) {
-        console.error('Error removing file:', e);
-    }
+function removeFile(p) {
+    try { fs.rmSync(p, { recursive: true, force: true }); } catch (e) { console.error('Error removing file:', e.message); }
 }
 
 router.get('/', async (req, res) => {
-    let num = req.query.number;
-    let dirs = './' + (num || `session`);
-
-    await removeFile(dirs);
-    num = num.replace(/[^0-9]/g, '');
-
-    const phone = pn('+' + num);
-    if (!phone.isValid()) {
-        if (!res.headersSent) {
-            return res.status(400).send({ code: 'Invalid phone number. Please enter your full international number (e.g., 15551234567 for US, 447911123456 for UK, 84987654321 for Vietnam, etc.) without + or spaces.' });
-        }
-        return;
+    const digits = String(req.query.number || '').replace(/[^0-9]/g, '');
+    const phone = pn('+' + digits);
+    if (!digits || !phone.isValid()) {
+        return res.status(400).send({ code: 'Invalid phone number. Please enter your full international number (e.g., 15551234567 for US, 447911123456 for UK) without + or spaces.' });
     }
-    num = phone.getNumber('e164').replace('+', '');
+    const num = phone.getNumber('e164').replace('+', '');
+    const token = crypto.randomBytes(16).toString('hex');
+    const dirs = path.join(ROOT, num); // digits only, so it can never leave ROOT
+    removeFile(dirs);
 
-    async function initiateSession() {
+    let done = false;          // session delivered (or abandoned): never restart again
+    let codeRequested = false;
+    let current = null;
+
+    const finish = () => {
+        done = true;
+        try { current?.end(undefined); } catch { /* already closed */ }
+        removeFile(dirs);
+    };
+    const giveUp = setTimeout(() => {
+        if (!done) {
+            finish();
+            if (!res.headersSent) res.status(408).send({ code: 'Timed out. Please try again.' });
+        }
+    }, GIVE_UP_MS);
+
+    async function start() {
+        fs.mkdirSync(dirs, { recursive: true });
         const { state, saveCreds } = await useMultiFileAuthState(dirs);
+        const { version } = await fetchLatestBaileysVersion();
+        const quiet = pino({ level: 'fatal' });
+        const sock = makeWASocket({
+            version,
+            auth: { creds: state.creds, keys: makeCacheableSignalKeyStore(state.keys, quiet) },
+            printQRInTerminal: false,
+            logger: quiet,
+            browser: Browsers.windows('Chrome'),
+            markOnlineOnConnect: false,
+            generateHighQualityLinkPreview: false,
+            defaultQueryTimeoutMs: 60000,
+            connectTimeoutMs: 60000,
+            keepAliveIntervalMs: 30000,
+        });
+        current = sock;
+        sock.ev.on('creds.update', saveCreds);
 
-        // Resolves once state.creds.registered actually becomes true
-        let registeredResolve;
-        const registeredPromise = new Promise((resolve) => { registeredResolve = resolve; });
+        sock.ev.on('connection.update', async (update) => {
+            const { connection, lastDisconnect, qr } = update;
 
-        try {
-            const { version } = await fetchLatestBaileysVersion();
-            let JJJDEV = makeWASocket({
-                version,
-                auth: {
-                    creds: state.creds,
-                    keys: makeCacheableSignalKeyStore(state.keys, pino({ level: "fatal" }).child({ level: "fatal" })),
-                },
-                printQRInTerminal: false,
-                logger: pino({ level: "fatal" }).child({ level: "fatal" }),
-                browser: Browsers.windows('Chrome'),
-                markOnlineOnConnect: false,
-                generateHighQualityLinkPreview: false,
-                defaultQueryTimeoutMs: 60000,
-                connectTimeoutMs: 60000,
-                keepAliveIntervalMs: 30000,
-                retryRequestDelayMs: 250,
-                maxRetries: 5,
-            });
-
-            JJJDEV.ev.on('connection.update', async (update) => {
-                const { connection, lastDisconnect, isNewLogin, isOnline } = update;
-
-                if (connection === 'open') {
-                    console.log("✅ Connected successfully!");
-
-                    try {
-                        // Wait until `registered` actually flips true, or give up after 10s
-                        if (!state.creds.registered) {
-                            console.log("⏳ Waiting for registration to finalize...");
-                            await Promise.race([registeredPromise, delay(10000)]);
-                        }
-
-                        if (!state.creds.registered) {
-                            console.log("⚠️ Still not registered after waiting — sending anyway, but this session may not work.");
-                        }
-
-                        const liveCreds = state.creds;
-                        const credsBuffer = Buffer.from(JSON.stringify(liveCreds, BufferJSON.replacer, 2));
-                        const sessionString = encodeSession(liveCreds);
-
-                        const userJid = jidNormalizedUser(num + '@s.whatsapp.net');
-
-                        await JJJDEV.sendMessage(userJid, {
-                            document: credsBuffer,
-                            mimetype: 'application/json',
-                            fileName: 'creds.json'
-                        });
-
-                        await JJJDEV.sendMessage(userJid, { text: sessionString });
-
-                        await JJJDEV.sendMessage(userJid, {
-                            text: `01001010 01001010 01001010
-> ACCESS GRANTED_
-> SESSION::DECRYPTED
-> USER::AUTHENTICATED
-
-⚠️ DO NOT SHARE THIS SESSION ⚠️
-
-- JJJ DEV © 2027 -`
-                        });
-
-                        pendingSessions.set(num, sessionString);
-                        setTimeout(() => pendingSessions.delete(num), 5 * 60 * 1000);
-
-                        console.log("📄 Session (file + string) sent successfully. registered:", liveCreds.registered);
-
-                        await delay(1000);
-                        removeFile(dirs);
-                        console.log("🎉 Process completed successfully!");
-                    } catch (error) {
-                        console.error("❌ Error sending messages:", error);
-                        removeFile(dirs);
-                    }
-                }
-
-                if (isNewLogin) console.log("🔐 New login via pair code");
-                if (isOnline) console.log("📶 Client is online");
-
-                if (connection === 'close') {
-                    const statusCode = lastDisconnect?.error?.output?.statusCode;
-                    if (statusCode === 401) {
-                        console.log("❌ Logged out from WhatsApp. Need to generate new pair code.");
-                    } else {
-                        console.log("🔁 Connection closed — restarting...");
-                        initiateSession();
-                    }
-                }
-            });
-
-            if (!JJJDEV.authState.creds.registered) {
-                await delay(3000);
-                num = num.replace(/[^\d+]/g, '');
-                if (num.startsWith('+')) num = num.substring(1);
-
+            // not linked yet -> ask for the pairing code (once)
+            if (qr && !codeRequested && !state.creds.me) {
+                codeRequested = true;
                 try {
-                    let code = await JJJDEV.requestPairingCode(num);
+                    let code = await sock.requestPairingCode(num);
                     code = code?.match(/.{1,4}/g)?.join('-') || code;
-                    if (!res.headersSent) {
-                        console.log({ num, code });
-                        await res.send({ code });
-                    }
+                    if (!res.headersSent) res.send({ code, token });
                 } catch (error) {
-                    console.error('Error requesting pairing code:', error);
-                    if (!res.headersSent) {
-                        res.status(503).send({ code: 'Failed to get pairing code. Please check your phone number and try again.' });
-                    }
+                    console.error('Error requesting pairing code:', error?.message || error);
+                    if (!res.headersSent) res.status(503).send({ code: 'Failed to get pairing code. Please check your phone number and try again.' });
+                    finish();
                 }
             }
 
-            JJJDEV.ev.on('creds.update', (update) => {
-                saveCreds(update);
-                if (state.creds.registered) {
-                    registeredResolve();
-                }
-            });
-        } catch (err) {
-            console.error('Error initializing session:', err);
-            if (!res.headersSent) {
-                res.status(503).send({ code: 'Service Unavailable' });
+            if (connection === 'open' && !done && state.creds.me) {
+                done = true;
+                clearTimeout(giveUp);
+                console.log('✅ Linked:', num);
+                // 1) make the session available on the web page first, so it is never lost
+                const session = encodeSession(state.creds);
+                pendingSessions.set(token, session);
+                setTimeout(() => pendingSessions.delete(token), 10 * 60 * 1000);
+                // 2) then send it to the user's own WhatsApp
+                await delay(2000); // let the final creds finish saving
+                const note = '✅ JJJ DEV session ready.\n\n⚠️ DO NOT SHARE THIS SESSION. Anyone who has it controls your WhatsApp.\n\n- JJJ DEV -';
+                const sent = await deliverSession(sock, state.creds, num, note);
+                console.log(`📄 Delivered ${sent}/3 messages to ${num}`);
+                await delay(1500);
+                finish();
             }
-        }
+
+            if (connection === 'close' && !done) {
+                const status = lastDisconnect?.error?.output?.statusCode;
+                if (status === DisconnectReason.loggedOut) {
+                    console.log('❌ Logged out. Need a new pair code.');
+                    finish();
+                } else {
+                    // WhatsApp always restarts the connection right after pairing (status 515): reconnect with the saved login
+                    console.log('🔁 Connection closed — reconnecting...');
+                    start().catch((e) => { console.error('restart failed:', e?.message || e); finish(); });
+                }
+            }
+        });
     }
 
-    await initiateSession();
+    try {
+        await start();
+    } catch (err) {
+        console.error('Error initializing session:', err);
+        clearTimeout(giveUp);
+        finish();
+        if (!res.headersSent) res.status(503).send({ code: 'Service Unavailable' });
+    }
 });
 
+// The page polls this with the secret token it received together with the code.
 router.get('/session-status', (req, res) => {
-    const num = (req.query.number || '').replace(/[^0-9]/g, '');
-    if (pendingSessions.has(num)) {
-        const sessionString = pendingSessions.get(num);
-        pendingSessions.delete(num);
-        return res.send({ ready: true, session: sessionString });
+    const token = String(req.query.token || '');
+    if (token && pendingSessions.has(token)) {
+        const session = pendingSessions.get(token);
+        pendingSessions.delete(token);
+        return res.send({ ready: true, session });
     }
     res.send({ ready: false });
-});
-
-process.on('uncaughtException', (err) => {
-    let e = String(err);
-    if (e.includes("conflict")) return;
-    if (e.includes("not-authorized")) return;
-    if (e.includes("Socket connection timeout")) return;
-    if (e.includes("rate-overlimit")) return;
-    if (e.includes("Connection Closed")) return;
-    if (e.includes("Timed Out")) return;
-    if (e.includes("Value not found")) return;
-    if (e.includes("Stream Errored")) return;
-    if (e.includes("Stream Errored (restart required)")) return;
-    if (e.includes("statusCode: 515")) return;
-    if (e.includes("statusCode: 503")) return;
-    console.log('Caught exception: ', err);
 });
 
 export default router;

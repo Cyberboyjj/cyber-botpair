@@ -1,33 +1,26 @@
-# **ℭ𝔜𝔅𝔈ℜ_𝔅𝔒𝔗 – Session Generator**
-*by JJJ DEV*
+# JJJ DEV — Session Generator
 
-[![Get Pair Code](https://img.shields.io/badge/🔐%20Get%20Your%20Pair%20Code-Click%20Here-00FFAA?style=for-the-badge)](https://cyber-botpair.onrender.com)
-[![QR Code Login](https://img.shields.io/badge/📱%20QR%20Code%20Login-Tap%20Here-00FFAA?style=for-the-badge)](https://cyber-botpair.onrender.com)
+A small website that links a WhatsApp number (pair code or QR) and gives the user a `JJJDEV!…` SESSION_ID
+plus a `creds.json` file, sent to their own WhatsApp and shown on the page.
 
----
+## Run
 
-### 📦 What is this?
-This is the official **session generator** for **ℭ𝔜𝔅𝔈ℜ_𝔅𝔒𝔗** – a modern, multi‑device WhatsApp bot.
-Use it to securely link your WhatsApp account and receive your `creds.json` file (session credentials) directly on your phone.
+```
+npm install
+npm start          # http://localhost:8000  (PORT is read from the environment)
+```
 
-> **⚠️ Never share your `creds.json` with anyone.**
-> It gives full access to your WhatsApp account.
+Needs Node 20 or newer. On Render: Build command `npm install`, Start command `npm start`, and set
+`NODE_VERSION` to `20` or higher.
 
----
+## Use the result
 
-### 🚀 Quick Start (2 minutes)
+Paste the `JJJDEV!…` line into the `SESSION_ID` variable of the bot. Never share it: whoever has it controls the WhatsApp account.
 
-#### 1. Create a MEGA.nz account
-[![MEGA - Create Account](https://img.shields.io/badge/MEGA-Create%20Account-red?logo=mega&logoColor=white)](https://mega.nz)
-*(You only need MEGA if you plan to host the bot yourself – for cloud storage of the session file.)*
+## Notes
 
-#### 2. Paste your MEGA credentials in `mega.js`
-Open `mega.js` and update the `email` and `password` (or set them in `.env`):
-
-```js
-// mega.js
-const auth = {
-  email: 'your-email@domain.com',
-  password: 'your-strong-password',
-  userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/42.0.2311.135 Safari/537.36 Edge/12.246'
-};
+- Only the `public/` folder is served to visitors. Source code, sessions and secrets are never exposed.
+- The page gets a secret token with the pair code; the session can only be collected with that token.
+- Unfinished pairings are cleaned up after 4 minutes, and nothing is kept on disk after a link completes.
+- On Render's free plan the service sleeps when idle, so the first request can take about a minute.
+- No third-party storage is used. (`mega.js` was removed because it held a real account password. If you ever want cloud storage, read credentials from environment variables, never from the code.)

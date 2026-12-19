@@ -23,11 +23,11 @@ import('events').then(events => {
 // Middleware
 app.use(bodyParser.json());
 app.use(bodyParser.urlencoded({ extended: true }));
-app.use(express.static(__dirname));
+app.use(express.static(path.join(__dirname, 'public'))); // only public/ is served: never the source, sessions or secrets
 
 // Routes
 app.get('/', (req, res) => {
-    res.sendFile(path.join(__dirname, 'pair.html'));
+    res.sendFile(path.join(__dirname, 'public', 'pair.html'));
 });
 
 app.use('/pair', pairRouter);
